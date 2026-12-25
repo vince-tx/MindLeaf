@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <!-- Layout fields are populated only by the WinUI project. -->
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/MindLeaf/Topic.cs" Link="Topic.cs" />
+  </ItemGroup>
+</Project>

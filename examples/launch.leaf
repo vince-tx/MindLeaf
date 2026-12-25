@@ -1,0 +1,9 @@
+{
+  "Text": "产品发布",
+  "Items": [
+    {"Text":"用户调研","Side":-1,"Color":0,"Items":[{"Text":"收集使用反馈"},{"Text":"整理需求"}]},
+    {"Text":"版本测试","Side":1,"Color":1,"Items":[{"Text":"检查安装流程"},{"Text":"验证数据兼容性"}]},
+    {"Text":"上线准备","Side":-1,"Color":2,"Items":[{"Text":"发布说明"},{"Text":"更新帮助文档"}]},
+    {"Text":"复盘","Side":1,"Color":3,"Items":[{"Text":"跟踪问题"},{"Text":"确定下一版优先级"}]}
+  ]
+}

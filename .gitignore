@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+.vs/
+.vscode/
+.idea/
+.wix/
+artifacts/
+*.user
+*.suo
+*.log
+*.tmp
+*.pfx
+*.key
+*.leaf
+!examples/*.leaf
+.env*
