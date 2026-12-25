@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/MindLeaf/Topic.cs" Link="Topic.cs" />
+    <Compile Include="../src/MindLeaf/Board.cs" Link="Board.cs" />
+    <Compile Include="../src/MindLeaf/NodeClicks.cs" Link="NodeClicks.cs" />
   </ItemGroup>
 </Project>

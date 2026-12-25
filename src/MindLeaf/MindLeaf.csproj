@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>0.2.3</Version>
+    <Version>0.4.3</Version>
     <Product>MindLeaf</Product>
     <AssemblyTitle>MindLeaf</AssemblyTitle>
     <Description>MindLeaf · 思维导图</Description>
