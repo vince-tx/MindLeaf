@@ -12,9 +12,15 @@ public class Topic
     public bool Fold { get; set; }
     public int Side { get; set; }
     public int Color { get; set; } = -1;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Note { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Done { get; set; }
     public Topic() { }
     public Topic(string name, params Topic[] children) { Text = name; Items.AddRange(children); }
     internal Topic? Parent;
+    internal bool IsRoot => Parent == null;
+    internal Topic Tree => Parent?.Tree ?? this;
     internal double X, Y, W, H, Span;
     internal int Dir, Hue, Depth;
     internal bool Visible;
@@ -40,6 +46,8 @@ public class Topic
             if (++count > 5000 || !e.TryGetProperty("Text", out var v) || string.IsNullOrWhiteSpace(v.GetString()) || v.GetString()!.Length > 500)
                 throw new FormatException("导图内容无效或超出范围");
             if (e.TryGetProperty("Items", out var items)) foreach (var c in items.EnumerateArray()) Check(c);
+            if (e.TryGetProperty("Note", out var note) && note.GetString()?.Length > 8000)
+                throw new FormatException("备注不能超过 8000 字");
         }
         Check(doc.RootElement); return t;
     }

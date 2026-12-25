@@ -31,7 +31,7 @@ public partial class App : Application
     }
 }
 
-class Editor : Window
+partial class Editor : Window
 {
 
     const string Navy = "23324B", Muted = "627289", Teal = "087E76";
@@ -74,7 +74,7 @@ class Editor : Window
             view.Background = Brush(canvasColor); outline.Background = panel; findBar.Background = panel;
             AppWindow.TitleBar.ButtonForegroundColor = primary.Color; AppWindow.TitleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
             if (remember) try { Directory.CreateDirectory(home); Atomic(Path.Combine(home, "appearance.txt"), $"{themeIndex} {appearance}"); } catch { }
-            if (ready) Draw();
+            if (ready) { BuildTabs(); Draw(); }
         }
         finally { styling = false; }
     }
@@ -115,20 +115,14 @@ class Editor : Window
     readonly Canvas paper = new() { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), IsTabStop = true };
     readonly StackPanel list = new() { Spacing = 3 };
     readonly ScrollViewer outline = new() { Width = 236, Background = Ink("FFFFFF"), Visibility = Visibility.Collapsed };
-    readonly TextBlock title = Label("", 14, Navy, true), status = Label("", 12, Muted), percent = Label("", 13), mode = Label("", 13, Teal, true);
+    readonly TextBlock status = Label("", 12, Muted), percent = Label("", 13), mode = Label("", 13, Teal, true);
     readonly List<Topic> all = new();
-    Topic root = Topic.Demo(), sel;
-    Topic? focus;
-    string? file;
-    string saved = "";
-    readonly List<Snapshot> undo = new(), redo = new();
-    double zoom = 1, dx, dy;
     bool ready, closing, busy;
     TextBox? edit;
     Button back = null!, forward = null!;
     public Editor()
     {
-        sel = root; saved = root.Encode(); Title = "MindLeaf";
+        sel = root; saved = board.Encode(); Title = "MindLeaf";
         var area = Microsoft.UI.Windowing.DisplayArea.Primary.WorkArea;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(Math.Min(area.Width - 32, 1420), Math.Min(area.Height - 40, 940)));
 
@@ -136,55 +130,75 @@ class Editor : Window
         try { SystemBackdrop = new MicaBackdrop(); } catch { shell.Background = panel; }
         ExtendsContentIntoTitleBar = true;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "MindLeaf.ico"));
-        shell.RowDefinitions.Add(new() { Height = new GridLength(54) }); shell.RowDefinitions.Add(new());
-        var head = new Grid { Padding = new Thickness(13, 0, 146, 0), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = edge };
+        shell.RowDefinitions.Add(new() { Height = new GridLength(48) }); shell.RowDefinitions.Add(new());
+        var head = new Grid { Background=panel, BorderThickness=new Thickness(0,0,0,1), BorderBrush=edge };
+        head.Padding = new Thickness(13, 0, 146, 0);
         head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new()); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         shell.Children.Add(head);
         var left = Row(2); head.Children.Add(left);
-        var logo = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 5, 0) };
+        var logo = new Grid { Width = 27, Height = 27, Margin = new Thickness(0, 0, 6, 0) };
         logo.Children.Add(new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "MindLeaf.png"))) }); left.Children.Add(logo);
-        var brand = Label("MindLeaf", 16, Navy, true);
-        brand.Margin = new Thickness(0, 0, 12, 0);
-        brand.FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI");
-        left.Children.Add(brand);
         var menu = Btn("\uE8B7", "文件", () => { });
         var popup = new MenuFlyout();
         void Item(string s, Action a) { var i = new MenuFlyoutItem { Text = s }; i.Click += (_, _) => a(); popup.Items.Add(i); }
-        Item("新建导图    Ctrl+N", () => _ = Load(true)); Item("打开…    Ctrl+O", () => _ = Load(false));
+        Item("新建画板    Ctrl+N", () => _ = Load(true)); Item("打开…    Ctrl+O", () => _ = Load(false));
         Item("保存    Ctrl+S", () => _ = Save(false)); Item("另存为…    Ctrl+Shift+S", () => _ = Save(true));
-        Item("导出 SVG 图片…", () => _ = Save(true, true)); FilesMenu(popup); menu.Flyout = popup;
+        Item("导出 SVG 图片…", () => _ = Save(true, true)); Item("导出 PNG 图片…", () => _ = ExportPng(false));
+        Item("复制为图片", () => _ = ExportPng(true));
+        FilesMenu(popup); menu.Flyout = popup;
         timer.Tick += (_, _) => FlushDraft();
-        Closed += (_, _) => { closing = true; ClearDraft(); };
+        Closed += (_, _) => { closing = true; timer.Stop(); foreach (var doc in documents) DeleteDraft(doc); };
         shell.Loaded += (_, _) =>
         {
-            if (Recoverable().Length > 0) status.Text = "有本地草稿 · 文件 › 恢复草稿";
+            ShowRecovery();
             string[] args = Environment.GetCommandLineArgs();
             if (args.Length == 2 && args[1].EndsWith(".leaf", StringComparison.OrdinalIgnoreCase))
             {
                 DispatcherQueue.TryEnqueue(() => { _ = Load(false, args[1]); });
             }
         };
-        left.Children.Add(menu); left.Children.Add(Btn("\uE74E", "保存  Ctrl+S", () => _ = Save(false)));
-        left.Children.Add(Btn("\uE8FD", "切换大纲", ToggleList));
-        title.TextTrimming = TextTrimming.CharacterEllipsis; title.Margin = new Thickness(12, 0, 8, 0); title.IsHitTestVisible = false;
-        var grip = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        grip.Children.Add(title); Grid.SetColumn(grip, 1); head.Children.Add(grip); SetTitleBar(grip);
+        var saveButton=Btn("\uE74E","保存  Ctrl+S",()=>_ = Save(false));
+        var outlineButton=Btn("\uE8FD","切换大纲",ToggleList);
+        left.Children.Add(menu); left.Children.Add(saveButton); left.Children.Add(outlineButton);
+        InitTabBar(head);
         var right = Row(2); Grid.SetColumn(right, 2); head.Children.Add(right);
         right.Children.Add(back = Btn("\uE7A7", "撤销  Ctrl+Z", () => History(undo, redo)));
         right.Children.Add(forward = Btn("\uE7A6", "重做  Ctrl+Y", () => History(redo, undo)));
-        right.Children.Add(Btn("\uE721", "搜索  Ctrl+F", OpenFind));
-        right.Children.Add(Btn("\uE9D9", "聚焦分支  Ctrl+Shift+F", FocusBranch));
+        var findButton=Btn("\uE721","搜索  Ctrl+F",OpenFind); right.Children.Add(findButton);
         var style = Btn("\uE790", "主题和外观", () => { }); right.Children.Add(style); SetupStyle(style);
-        var sibling = Btn("\uE896", "添加同级主题  Enter", () => Add(false)); right.Children.Add(sibling);
-        var child = Btn("\uE710", "添加子主题  Tab", () => Add(true)); right.Children.Add(child);
+        var details=Btn("\uE70B","备注与任务  Ctrl+M",ToggleDetails,"备注与任务"); right.Children.Add(details);
+        var more=Btn("\uE712","更多操作",()=>{}); right.Children.Add(more);
+        var overflow=new MenuFlyout(); more.Flyout=overflow;
+        overflow.Opening+=(_,_)=>{
+            overflow.Items.Clear();
+            void Option(string label,Action action)
+            {
+                var item=new MenuFlyoutItem { Text=label };
+                item.Click+=(_,_)=>action(); overflow.Items.Add(item);
+            }
+            if (outlineButton.Visibility==Visibility.Collapsed) Option("切换大纲",ToggleList);
+            if (back.Visibility==Visibility.Collapsed)
+            {
+                Option("撤销    Ctrl+Z",()=>History(undo,redo));
+                Option("重做    Ctrl+Y",()=>History(redo,undo));
+            }
+            if (findButton.Visibility==Visibility.Collapsed) Option("搜索    Ctrl+F",OpenFind);
+            if (style.Visibility==Visibility.Collapsed) Option("主题和外观",()=>DispatcherQueue.TryEnqueue(()=>style.Flyout.ShowAt(more)));
+            if (details.Visibility==Visibility.Collapsed) Option("备注与任务    Ctrl+M",ToggleDetails);
+            Option(focus==null ? "聚焦分支    Ctrl+Shift+F" : "退出聚焦",FocusBranch);
+            Option("添加同级主题    Enter",()=>Add(false));
+            Option("添加子主题    Tab",()=>Add(true));
+        };
         shell.SizeChanged += (_, _) =>
         {
             var w = shell.ActualWidth;
-            title.Visibility = w >= 660 ? Visibility.Visible : Visibility.Collapsed;
-            brand.Visibility = w >= 780 ? Visibility.Visible : Visibility.Collapsed;
-            logo.Visibility = w >= 580 ? Visibility.Visible : Visibility.Collapsed;
-            sibling.Visibility = back.Visibility = forward.Visibility = w > 550 ? Visibility.Visible : Visibility.Collapsed;
-            head.Padding = new Thickness(w < 480 ? 2 : 13, 0, Math.Max(138, AppWindow.TitleBar.RightInset / Math.Max(1, shell.XamlRoot?.RasterizationScale ?? 1) + 5), 0);
+            double inset=Math.Max(144,AppWindow.TitleBar.RightInset / Math.Max(1,shell.XamlRoot?.RasterizationScale ?? 1)+8);
+            Visibility Show(double min)=>w-inset>=min ? Visibility.Visible : Visibility.Collapsed;
+            logo.Visibility=Show(420); saveButton.Visibility=Show(360); outlineButton.Visibility=Show(570);
+            back.Visibility=forward.Visibility=Show(680);
+            findButton.Visibility=Show(395); style.Visibility=Show(510); details.Visibility=Show(465);
+            ((StackPanel)details.Content).Children[1].Visibility=Show(840);
+            head.Padding=new Thickness(w<600?4:12,0,inset,0);
         };
         var body = new Grid(); Grid.SetRow(body, 1); shell.Children.Add(body);
         body.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); body.ColumnDefinitions.Add(new());
@@ -201,14 +215,15 @@ class Editor : Window
                 e.Handled = true; Edit(); if (edit != null) { edit.Text = e.Character.ToString(); edit.SelectionStart = edit.Text.Length; }
             }
         };
-        var controls = Row(2); controls.Children.Add(Btn("\uE738", "缩小", () => Scale(zoom / 1.15)));
+        var controls = Row(2); controls.Children.Add(Btn("\uE81E", "显示或隐藏缩略图", ToggleNavigator));
+        controls.Children.Add(Btn("\uE738", "缩小", () => Scale(zoom / 1.15)));
         percent.Width = 52; percent.TextAlignment = TextAlignment.Center; controls.Children.Add(percent);
         controls.Children.Add(Btn("\uE710", "放大", () => Scale(zoom * 1.15)));
         controls.Children.Add(Btn("\uE9A6", "适合窗口  Ctrl+0", Fit));
         view.Children.Add(new Border { Child = controls, Background = panel, BorderBrush = edge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(4), Margin = new Thickness(18), HorizontalAlignment = A.Right, VerticalAlignment = V.Bottom });
         status.Margin = new Thickness(22, 0, 0, 31); status.VerticalAlignment = V.Bottom; status.IsHitTestVisible = false; view.Children.Add(status);
         mode.HorizontalAlignment = A.Center; mode.VerticalAlignment = V.Top; mode.Margin = new Thickness(0, 18, 0, 0); mode.IsHitTestVisible = false; view.Children.Add(mode);
-        InitFind(); view.SizeChanged += (_, _) =>
+        InitWorkspace(body); InitBoardTools(); InitFind(); view.SizeChanged += (_, _) =>
         {
             view.Clip = new RectangleGeometry { Rect = new Rect(0, 0, view.ActualWidth, view.ActualHeight) };
 
@@ -218,23 +233,37 @@ class Editor : Window
         paper.PointerWheelChanged += (_, e) => { if (edit == null) { Scale(zoom * Math.Pow(1.12, e.GetCurrentPoint(paper).Properties.MouseWheelDelta / 120.0), e.GetCurrentPoint(paper).Position); e.Handled = true; } };
         paper.PointerPressed += Press; paper.PointerMoved += Move; paper.PointerReleased += Release;
         paper.PointerCaptureLost += (_, _) => EndDrag();
-        paper.DoubleTapped += (_, e) => { if (edit == null && Hit(e.GetPosition(paper)) is Topic n) { sel = n; Edit(); e.Handled = true; } };
+        paper.DoubleTapped += (_, e) =>
+        {
+            if (busy || moved || edit != null || Down(VirtualKey.Control) || e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            var p = e.GetPosition(paper);
+            if (!OnPlus(p) && Badge(p) == null && Hit(p) is Topic n && n == source && n == sel)
+            {
+                EndDrag(); Edit(); e.Handled = true;
+            }
+        };
         paper.RightTapped += Context;
-        AppWindow.Closing += async (_, e) => { if (closing) return; FinishLine(false); Commit(); if (busy || root.Encode() != saved) { e.Cancel = true; if (!busy && await Confirm()) { closing = true; Close(); } } };
-        Activated += (_, _) => { if (ready && edit == null && outlineBox == null && !finding && !busy) { paper.Focus(FocusState.Programmatic); QueueEntry(); } };
+        AppWindow.Closing += (sender, e) => { if (!closing) { e.Cancel = true; _ = CloseWorkspace(); } };
+        Activated += (_, _) => { if (ready && edit == null && outlineBox == null && !finding && !busy && notes.FocusState == FocusState.Unfocused) { paper.Focus(FocusState.Programmatic); QueueEntry(); } };
     }
 
-    readonly Canvas layer = new();
-    void Layout()
+    readonly Canvas layer = new() { IsHitTestVisible = false };
+    void MeasureLabel(Topic n)
+    {
+        var text = NodeText(n);
+        text.Measure(new Size(242, 10000));
+        n.W = Math.Max(n.Depth > 1 ? 62 : 82, text.DesiredSize.Width + (n.IsRoot ? 56 : n.Depth == 1 ? 38 : 26));
+        if (n.Done.HasValue || n.Note != null) n.W += n.IsRoot ? 6 : n.Depth==1 ? 18 : 28;
+        n.H = text.DesiredSize.Height + (n.IsRoot ? 32 : n.Depth == 1 ? 22 : 16);
+    }
+    void Layout(bool typingOnly = false)
     {
         all.Clear();
         void Measure(Topic n, Topic? p, int dir, int hue, bool visible)
         {
             all.Add(n); n.Dir = dir; n.Parent = p; n.Depth = p == null ? 0 : p.Depth + 1; n.Visible = visible;
             n.Hue = n.Color is >= 0 and < 6 ? n.Color : hue;
-            var text = NodeText(n); text.Measure(new Size(242, 10000));
-            n.W = Math.Max(n.Depth > 1 ? 62 : 82, text.DesiredSize.Width + (p == null ? 56 : n.Depth == 1 ? 38 : 26));
-            n.H = text.DesiredSize.Height + (p == null ? 32 : n.Depth == 1 ? 22 : 16);
+            if (!typingOnly) MeasureLabel(n);
             int i = 0;
             foreach (var c in n.Items)
             {
@@ -242,7 +271,7 @@ class Editor : Window
             }
             n.Span = Math.Max(n.H + 20, n.Fold ? 0 : n.Items.Sum(c => c.Span)) + (n.Depth == 1 ? 38 : 0);
         }
-        Measure(root, null, 0, 0, true);
+        foreach (var map in board.Maps) Measure(map.Root, null, 0, 0, true);
         void Place(Topic n, double x, double y)
         {
             n.X = x; n.Y = y; if (n.Fold) return;
@@ -252,28 +281,30 @@ class Editor : Window
                 double top = y - kids.Sum(c => c.Span) / 2;
                 foreach (var c in kids)
                 {
-                    Place(c, x + d * (n.W / 2 + c.W / 2 + (n == root ? 96 : 62)), top + c.Span / 2); top += c.Span;
+                    Place(c, x + d * (n.W / 2 + c.W / 2 + (n.IsRoot ? 96 : 62)), top + c.Span / 2); top += c.Span;
                 }
             }
         }
-        Place(root, 0, 0);
+        foreach (var map in board.Maps) Place(map.Root, map.X, map.Y);
     }
     TextBlock NodeText(Topic n)
     {
-        var t = Label(n == sel && edit != null ? (edit.Text.Length == 0 ? "　　" : edit.Text) : n.Text, n == root ? 22 : n.Depth == 1 ? 17 : n.Depth == 2 ? 15 : 14, n == root ? "FFFFFF" : Navy, n.Depth < 2);
+        var t = Label(n == sel && edit != null ? (edit.Text.Length == 0 ? "　　" : edit.Text) : n.Text, n.IsRoot ? 22 : n.Depth == 1 ? 17 : n.Depth == 2 ? 15 : 14, n.IsRoot ? "FFFFFF" : Navy, n.Depth < 2);
         t.CharacterSpacing = 14; t.TextWrapping = TextWrapping.Wrap; t.MaxWidth = 242; t.TextAlignment = TextAlignment.Center; t.HorizontalAlignment = A.Center; return t;
     }
-    Rect MapBounds()
+    Rect MapBounds() => TopicBounds(all.Where(n=>n.Visible));
+    static Rect TopicBounds(IEnumerable<Topic> a)
     {
-        var a = all.Where(n => n.Visible);
         double x = a.Min(n => n.X - n.W / 2), y = a.Min(n => n.Y - n.H / 2);
         return new Rect(x, y, a.Max(n => n.X + n.W / 2) - x, a.Max(n => n.Y + n.H / 2) - y);
     }
     void Fit()
     {
-        Commit(); Layout(); var b = MapBounds();
-        zoom = Math.Clamp(Math.Min((view.ActualWidth - 100) / b.Width, (view.ActualHeight - 148) / b.Height), .1, 1.2);
-        dx = -(b.X + b.Width / 2) * zoom; dy = -(b.Y + b.Height / 2) * zoom - 12; Draw();
+        Commit(); focus=null; priorView=null; Layout(); var b = MapBounds();
+        zoom = Math.Clamp(Math.Min(Math.Max(100,view.ActualWidth - 100) / b.Width, Math.Max(100,view.ActualHeight - 148) / b.Height), .000001, 1.2);
+        dx = -(b.X + b.Width / 2) * zoom; dy = -(b.Y + b.Height / 2) * zoom - 12;
+        AvoidNavigator(b);
+        Draw();
     }
     double OX => view.ActualWidth / 2 + dx;
     double OY => view.ActualHeight / 2 + dy;
@@ -281,19 +312,20 @@ class Editor : Window
     {
         layer.RenderTransform = new CompositeTransform { TranslateX = OX, TranslateY = OY, ScaleX = zoom, ScaleY = zoom };
         typing.RenderTransform = new CompositeTransform { TranslateX = OX, TranslateY = OY, ScaleX = zoom, ScaleY = zoom };
-        if (!dragging && edit == null && !double.IsNaN(lastX) && motion)
+        if (!dragging && !navigating && edit == null && !double.IsNaN(lastX) && motion)
         {
             var t = (CompositeTransform)layer.RenderTransform;
             Animate(t, "TranslateX", lastX, OX); Animate(t, "TranslateY", lastY, OY);
             Animate(t, "ScaleX", lastZoom, zoom); Animate(t, "ScaleY", lastZoom, zoom);
         }
         lastX = OX; lastY = OY; lastZoom = zoom;
-        percent.Text = $"{zoom:P0}".Replace(" ", "");
+        percent.Text = zoom < .01 ? "<1%" : $"{zoom:P0}".Replace(" ", "");
+        UpdateViewport();
     }
     void Scale(double value, Point? pivot = null)
     {
         Commit(); var p = pivot ?? new Point(view.ActualWidth / 2, view.ActualHeight / 2);
-        var next = Math.Clamp(value, .1, 3); dx += (p.X - OX) * (1 - next / zoom); dy += (p.Y - OY) * (1 - next / zoom); zoom = next; Transform();
+        var next = Math.Clamp(value, Math.Min(.02,zoom), 3); dx += (p.X - OX) * (1 - next / zoom); dy += (p.Y - OY) * (1 - next / zoom); zoom = next; Transform();
     }
     static (Point a, Point b, Point c, Point d) Curve(Topic n)
     {
@@ -302,7 +334,7 @@ class Editor : Window
         var d = new Point(n.X - n.Dir * (n.W / 2 - (n.Depth < 2 ? 4 : 0)), n.Y + (n.Depth >= 2 ? n.H / 2 - 1 : 0));
         var mid = (a.X + d.X) / 2; return (a, new Point(mid, a.Y), new Point(mid, d.Y), d);
     }
-    void Put(UIElement v, double x, double y) { Canvas.SetLeft(v, x); Canvas.SetTop(v, y); layer.Children.Add(v); }
+
     void Draw(bool reveal = false)
     {
         if (!ready) return;
@@ -313,28 +345,47 @@ class Editor : Window
         if (focus != null && !sel.Under(focus) && !focus.Under(sel)) focus = sel;
         if (reveal) Reveal();
         if (!paper.Children.Contains(layer)) paper.Children.Add(layer);
-        layer.Children.Clear(); Transform();
-        double Alpha(Topic n) => focus == null || n.Under(focus) || focus.Under(n) ? 1 : .2;
-        foreach (var n in all.Where(n => n.Visible && n != root))
+        visuals.Clear(); links.Clear(); layer.Children.Clear(); Transform();
+        Paint(layer, false);
+        RefreshChrome();
+    }
+    void Paint(Canvas canvas, bool exporting)
+    {
+        var layers=exporting ? new Dictionary<Topic,Canvas>() : mapLayers;
+        layers.Clear();
+        foreach (var map in board.Maps)
         {
+            var groupLayer=new Canvas();
+            layers.Add(map.Root,groupLayer);
+            canvas.Children.Add(groupLayer);
+        }
+        Canvas target=canvas;
+        void Put(UIElement v, double x, double y) { Canvas.SetLeft(v, x); Canvas.SetTop(v, y); target.Children.Add(v); }
+        double Alpha(Topic n) => exporting || focus == null || n.Under(focus) || focus.Under(n) ? 1 : .2;
+        foreach (var n in all.Where(n => n.Visible && !n.IsRoot))
+        {
+            target=layers[n.Tree];
             var (a, b, c, d) = Curve(n);
             var fig = new PathFigure { StartPoint = a }; fig.Segments.Add(new BezierSegment { Point1 = b, Point2 = c, Point3 = d });
             if (n.Depth >= 2) fig.Segments.Add(new LineSegment { Point = new Point(n.X + n.Dir * n.W / 2, d.Y) });
             var geo = new PathGeometry(); geo.Figures.Add(fig);
+            if (!exporting) links[n] = fig;
             Put(new Shape { Data = geo, Stroke = Ink(colors[n.Hue]), StrokeThickness = n.Depth == 1 ? 3.8 : n.Depth == 2 ? 2.1 : 1.45, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Opacity = Alpha(n) }, 0, 0);
         }
         foreach (var n in all.Where(n => n.Visible))
         {
+            target=layers[n.Tree];
             double x = n.X - n.W / 2, y = n.Y - n.H / 2;
-            bool selected = n == sel || group.Contains(n), match = Matches(n);
-            string hue = n == root ? Teal : colors[n.Hue];
+            bool selected = !exporting && (n == sel || group.Contains(n)), match = !exporting && Matches(n);
+            string hue = n.IsRoot ? Teal : colors[n.Hue];
+            Border? ring = null;
             if (selected || match)
             {
-                var ring = new Border
+                ring = new Border
                 {
                     Width = n.W + 9,
                     Height = n.H + 9,
-                    CornerRadius = new CornerRadius(n == root ? 24 : n.Depth == 1 ? 18 : 12),
+                    CornerRadius = new CornerRadius(n.IsRoot ? 24 : n.Depth == 1 ? 18 : 12),
                     BorderThickness = new Thickness(match && selected ? 3 : match ? 1.2 : 1.7),
                     Background = Brush(Mix(canvasColor, match ? "F1AE35" : hue, match && selected ? .3 : .09)),
                     BorderBrush = Ink(match && selected ? "F19A1A" : match ? "CCAD6E" : hue),
@@ -346,30 +397,82 @@ class Editor : Window
             {
                 Width = n.W,
                 Height = n.H,
-                CornerRadius = new CornerRadius(n == root ? 20 : n.Depth == 1 ? 14 : 7),
-                Background = n == root ? Brush(hub) : n.Depth == 1 ? Brush(pale[n.Hue]) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                Child = n == sel && edit != null ? null : NodeText(n),
+                CornerRadius = new CornerRadius(n.IsRoot ? 20 : n.Depth == 1 ? 14 : 7),
+                Background = n.IsRoot ? Brush(hub) : n.Depth == 1 ? Brush(pale[n.Hue]) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Child = !exporting && n == sel && edit != null ? null : NodeText(n),
                 Opacity = Alpha(n)
             };
             Put(frame, x, y);
+            if (n.Done.HasValue || n.Note != null) AddMarkers(frame,n);
+            if (!exporting && n == sel && edit != null)
+            {
+                PositionEditor(edit, n);
+            }
+            if (!exporting) Motion(frame, n);
+            Border? badge = null;
+            if (n.Fold && n.Items.Count > 0) Put(badge = new Border { Background = Brush(Mix(colors[n.Hue], "0B1927", .27)), CornerRadius = new CornerRadius(12), Padding = new Thickness(6, 1, 6, 1), Child = Label("+" + n.Items.Count, 11, "FFFFFF", true) }, x + n.W - 14, y - 11);
+            if (!exporting) visuals[n] = (frame, ring, badge);
+        }
+    }
+    readonly Dictionary<Topic, (Border frame, Border? ring, Border? badge)> visuals = new();
+    readonly Dictionary<Topic, PathFigure> links = new();
+
+    // Editing only changes one label. Keep the visual tree and move affected branches in place.
+    void UpdateInput()
+    {
+        DraftSoon();
+        double width = sel.W, height = sel.H;
+        MeasureLabel(sel);
+        if (width == sel.W && height == sel.H) return;
+        Layout(typingOnly: true);
+        Reveal();
+        Transform();
+        foreach (var (n, (frame, ring, badge)) in visuals)
+        {
+            if (n != sel && positions[n] == (n.X, n.Y)) continue;
+            positions[n] = (n.X, n.Y);
+            double x = n.X - n.W / 2, y = n.Y - n.H / 2;
+            frame.Width = n.W; frame.Height = n.H; At(frame, x, y);
+            if (ring != null) { ring.Width = n.W + 9; ring.Height = n.H + 9; At(ring, x - 4.5, y - 4.5); }
+            if (badge != null) At(badge, x + n.W - 14, y - 11);
             if (n == sel && edit != null)
             {
-                edit.Width = n.W - 10; edit.Height = n.H - 4; Canvas.SetLeft(edit, x + 5); Canvas.SetTop(edit, y + 2);
+                PositionEditor(edit, n);
             }
-            Motion(layer.Children.Last(), n);
-            if (n.Fold && n.Items.Count > 0) Put(new Border { Background = Brush(Mix(colors[n.Hue], "0B1927", .27)), CornerRadius = new CornerRadius(12), Padding = new Thickness(6, 1, 6, 1), Child = Label("+" + n.Items.Count, 11, "FFFFFF", true) }, x + n.W - 14, y - 11);
+            if (links.TryGetValue(n, out var link)) UpdateLink(n, link);
+            foreach (var child in n.Items)
+                if (links.TryGetValue(child, out var childLink)) UpdateLink(child, childLink);
         }
+        if (all.Count<200) RefreshNavigator();
+    }
+    static void UpdateLink(Topic n, PathFigure figure)
+    {
+        var (a, b, c, d) = Curve(n);
+        figure.StartPoint = a;
+        var curve = (BezierSegment)figure.Segments[0];
+        curve.Point1 = b; curve.Point2 = c; curve.Point3 = d;
+        if (n.Depth >= 2) ((LineSegment)figure.Segments[1]).Point = new Point(n.X + n.Dir * n.W / 2, d.Y);
+    }
+
+    void RefreshChrome()
+    {
         positions.Clear(); foreach (var n in all.Where(t => t.Visible)) positions[n] = (n.X, n.Y);
         Outline();
-        title.Text = (file == null ? root.Text : Path.GetFileNameWithoutExtension(file)) + (root.Encode() == saved ? "" : "  •");
-        Title = "MindLeaf   /   " + title.Text;
+        bool dirty = board.Encode() != saved;
+        RefreshTab(dirty); RefreshDetails(); RefreshNavigator();
+        Title = "MindLeaf   /   " + current.Name + (dirty ? "  •" : "");
         mode.Text = focus == null ? "" : "聚焦中   ·   Esc 退出";
-        status.Text = group.Count > 1 ? $"已选 {group.Count} 个主题" : $"{all.Count} 个主题";
+        status.Text = group.Count > 1 ? $"已选 {group.Count} 个主题" : BoardStatus;
         if (starter != null && entryTopic != sel) QueueEntry();
         back.IsEnabled = undo.Count > 0; forward.IsEnabled = redo.Count > 0;
     }
     bool refit;
-    void ToggleList() { Commit(); refit = true; outline.Visibility = outline.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; }
+    void ToggleList()
+    {
+        Commit(); refit=true;
+        if (shell.ActualWidth<850 && outline.Visibility!=Visibility.Visible) inspector.Visibility=Visibility.Collapsed;
+        outline.Visibility = outline.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     readonly Dictionary<Topic, FrameworkElement> rows = new();
     Topic? listSource;
@@ -406,7 +509,7 @@ class Editor : Window
             };
             zone.PointerMoved += (_, e) =>
             {
-                if (listSource != n || n == root) return;
+                if (listSource != n || n.IsRoot) return;
                 var p = e.GetCurrentPoint(list).Position;
                 if (Math.Abs(p.Y - listStart.Y) < 5) { listTarget = null; return; }
                 listTarget = null;
@@ -415,7 +518,7 @@ class Editor : Window
                     var b = (Border)pair.Value; var y = b.TransformToVisual(list).TransformPoint(new Point()).Y;
                     b.BorderThickness = new Thickness(0);
                     if (p.Y < y || p.Y > y + b.ActualHeight || pair.Key.Under(n)) continue;
-                    listTarget = pair.Key; listWhere = listTarget == root || p.X > listStart.X + 24 ? 0 : p.Y - y < 17 ? -1 : 1;
+                    listTarget = pair.Key; listWhere = listTarget.IsRoot || p.X > listStart.X + 24 ? 0 : p.Y - y < 17 ? -1 : 1;
                     b.BorderBrush = Ink(Teal); b.BorderThickness = listWhere == 0 ? new Thickness(1) : new Thickness(0, listWhere < 0 ? 2 : 0, 0, listWhere > 0 ? 2 : 0);
                 }
             };
@@ -472,7 +575,7 @@ class Editor : Window
     }
     readonly bool motion = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
     record Snapshot(string Json, int Selected, double X, double Y, double Zoom);
-    Snapshot SnapshotNow() => new(root.Encode(), Math.Max(0, all.IndexOf(sel)), dx, dy, zoom);
+    Snapshot SnapshotNow() => new(board.Encode(), Math.Max(0, all.IndexOf(sel)), dx, dy, zoom);
     Snapshot? pending;
     Topic? prior;
     bool wasFolded, composing, ending;
@@ -482,26 +585,26 @@ class Editor : Window
     {
         Commit(); if (from.Count == 0) return;
         var s = from[^1]; to.Add(SnapshotNow()); from.RemoveAt(from.Count - 1);
-        root = Topic.Decode(s.Json); Layout(); sel = all[Math.Min(all.Count - 1, s.Selected)];
-        dx = s.X; dy = s.Y; zoom = s.Zoom; focus = null; Draw(true); DraftSoon(); paper.Focus(FocusState.Programmatic);
+        board = Board.Decode(s.Json); Layout(); sel = all[Math.Min(all.Count - 1, s.Selected)];
+        dx = s.X; dy = s.Y; zoom = s.Zoom; focus = null; Draw(); DraftSoon(); paper.Focus(FocusState.Programmatic);
     }
     void Add(bool child)
     {
-        Commit(); var p = child || sel == root ? sel : sel.Parent!;
+        Commit(); var p = child || sel.IsRoot ? sel : sel.Parent!;
         if (p.Depth >= 100 || all.Count >= 5000) { status.Text = "已达导图容量上限"; return; }
         pending = SnapshotNow(); prior = sel; wasFolded = p.Fold; var n = new Topic(); p.Fold = false;
-        if (p == root)
+        if (p.IsRoot)
         {
-            n.Side = !child && sel != root ? sel.Dir : root.Items.Count(t => t.Dir == 1) <= root.Items.Count(t => t.Dir < 0) ? 1 : -1;
+            n.Side = !child && !sel.IsRoot ? sel.Dir : p.Items.Count(t => t.Dir == 1) <= p.Items.Count(t => t.Dir < 0) ? 1 : -1;
             n.Color = p.Items.Count % 6;
         }
-        p.Items.Insert(child || sel == root ? p.Items.Count : p.Items.IndexOf(sel) + 1, n); sel = n; Draw(true); Edit();
+        p.Items.Insert(child || sel.IsRoot ? p.Items.Count : p.Items.IndexOf(sel) + 1, n); sel = n; Draw(true); Edit();
     }
     void Promote()
     {
         Commit(); group.Clear(); var p = sel.Parent; if (p?.Parent is not Topic g) return;
         Before(); p.Items.Remove(sel); g.Items.Insert(g.Items.IndexOf(p) + 1, sel); sel.Side = p.Dir;
-        if (g == root) sel.Color = sel.Hue; Draw(true);
+        if (g.IsRoot) sel.Color = sel.Hue; Draw(true);
     }
     void Fold() { Commit(); if (sel.Items.Count == 0) return; Before(); sel.Fold = !sel.Fold; Draw(true); }
     readonly Canvas typing = new() { IsHitTestVisible = true };
@@ -535,6 +638,17 @@ class Editor : Window
         });
     }
     void Edit() => CreateEditor(false);
+    static void PositionEditor(TextBox box, Topic node)
+    {
+        // Center the naturally sized editor as a whole, including wrapped lines.
+        var host = (Grid)box.Parent;
+        double gutter = node.Done.HasValue || node.Note != null ? 23 : 5;
+        box.Margin = new Thickness(gutter,0,gutter,0);
+        host.Width = node.W;
+        host.Height = node.H;
+        Canvas.SetLeft(host, node.X - node.W / 2);
+        Canvas.SetTop(host, node.Y - node.H / 2);
+    }
     void CreateEditor(bool prepare)
     {
         if (edit != null) return;
@@ -546,7 +660,12 @@ class Editor : Window
             MaxLength = 500,
             MinWidth = 0,
             MinHeight = 0,
-            FontSize = sel == root ? 22 : sel.Depth == 1 ? 17 : sel.Depth == 2 ? 15 : 14,
+            MaxWidth = 248,
+            Margin = new Thickness(5, 0, 5, 0),
+            VerticalAlignment = V.Center,
+            FontFamily = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI"),
+            CharacterSpacing = 14,
+            FontSize = sel.IsRoot ? 22 : sel.Depth == 1 ? 17 : sel.Depth == 2 ? 15 : 14,
             FontWeight = sel.Depth < 2 ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
             VerticalContentAlignment = V.Center,
             TextAlignment = TextAlignment.Center,
@@ -555,18 +674,17 @@ class Editor : Window
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(10)
         };
-        box.RequestedTheme = sel == root || dark ? ElementTheme.Dark : ElementTheme.Light;
+        box.RequestedTheme = sel.IsRoot || dark ? ElementTheme.Dark : ElementTheme.Light;
         foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundFocused", "TextControlBackgroundPointerOver", "TextControlBorderBrushFocused", "TextControlBorderBrush", "TextControlBorderBrushPointerOver" })
             box.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        box.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent); box.Foreground = Ink(sel == root ? "FFFFFF" : Navy);
+        box.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent); box.Foreground = Ink(sel.IsRoot ? "FFFFFF" : Navy);
         box.Resources["TextControlForegroundFocused"] = box.Foreground;
         box.IsSpellCheckEnabled = false;
-        WatchComposition(box, () => { if (edit == box) { Draw(true); DraftSoon(); } });
+        WatchComposition(box, () => { if (edit == box) { UpdateInput(); } });
         if (prepare)
         {
             starter = box; entryTopic = sel;
-            box.Opacity = 0; box.IsHitTestVisible = false; box.Width = Math.Max(72, sel.W - 10); box.Height = sel.H - 4;
-            Canvas.SetLeft(box, sel.X - box.Width / 2); Canvas.SetTop(box, sel.Y - box.Height / 2);
+            box.Opacity = 0; box.IsHitTestVisible = false;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "为所选主题输入新标题");
             void BeginEntry()
             {
@@ -578,23 +696,28 @@ class Editor : Window
             box.TextChanging += (_, _) => { if (box.Text.Length > 0) BeginEntry(); };
         }
         else edit = box;
-        typing.Children.Add(box);
+        var host = new Grid();
+        host.Children.Add(box);
+        typing.Children.Add(host);
+        PositionEditor(box, sel);
         if (!prepare) Draw(true);
         box.Focus(FocusState.Programmatic); if (!prepare) box.SelectAll();
-        if (previous != null) typing.Children.Remove(previous);
-        box.TextChanged += (_, _) => { if (edit != box || composing) return; Draw(true); DraftSoon(); };
+        if (previous != null) typing.Children.Remove((Grid)previous.Parent);
+        box.TextChanged += (_, _) => { if (edit != box || composing) return; UpdateInput(); };
         box.LostFocus += (_, _) => { if (edit == box && !ending) Commit(); };
     }
     void Commit(bool cancel = false)
     {
         if (edit == null || ending) return; ending = true; var box = edit; edit = null; composing = false;
-        var s = box.Text.Trim(); typing.Children.Remove(box);
+        var s = box.Text.Trim(); typing.Children.Remove((Grid)box.Parent);
         if (pending is Snapshot snap)
         {
             pending = null;
             if (cancel || s == "")
             {
-                var p = sel.Parent!; p.Items.Remove(sel); p.Fold = wasFolded; sel = prior!;
+                if (sel.Parent is Topic p) { p.Items.Remove(sel); p.Fold=wasFolded; }
+                else board.Maps.RemoveAll(m=>m.Root==sel);
+                sel = prior!;
                 dx = snap.X; dy = snap.Y; zoom = snap.Zoom;
             }
             else { Push(snap); sel.Text = s; }
@@ -621,7 +744,6 @@ class Editor : Window
 
     static readonly string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Leaf", "Documents");
     static readonly string recentFile = Path.Combine(home, "recent.json");
-    string draft = NewDraft();
     static string NewDraft() => Path.Combine(home, $"draft-{Environment.ProcessId}-{Guid.NewGuid():N}.leaf");
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(480) };
     void DraftSoon() { timer.Stop(); if (!closing) timer.Start(); }
@@ -635,18 +757,18 @@ class Editor : Window
         timer.Stop(); if (closing || composing) return;
         try
         {
-            string data = root.Encode();
+            string data = board.Encode();
             if (edit != null)
             {
                 if (pending != null && string.IsNullOrWhiteSpace(edit.Text)) data = pending.Json;
                 else if (!string.IsNullOrWhiteSpace(edit.Text))
                 {
-                    string old = sel.Text; try { sel.Text = edit.Text.Trim(); data = root.Encode(); } finally { sel.Text = old; }
+                    string old = sel.Text; try { sel.Text = edit.Text.Trim(); data = board.Encode(); } finally { sel.Text = old; }
                 }
             }
             if (data == saved) { ClearDraft(); return; }
             Directory.CreateDirectory(home); Atomic(draft, data);
-            status.Text = $"{all.Count} 个主题   ·   已暂存";
+            status.Text = $"{BoardStatus}   ·   已暂存";
         }
         catch (Exception ex) { status.Text = "草稿保存失败 · " + ex.Message; }
     }
@@ -659,9 +781,46 @@ class Editor : Window
     {
         try { Directory.CreateDirectory(home); Atomic(recentFile, System.Text.Json.JsonSerializer.Serialize(new[] { path }.Concat(Recent()).Distinct(StringComparer.OrdinalIgnoreCase).Take(10))); } catch { }
     }
+    static bool ActiveDraft(string path)
+    {
+        var parts = Path.GetFileNameWithoutExtension(path).Split('-');
+        if (parts.Length != 3 || !int.TryParse(parts[1], out var pid)) return false;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.ProcessName == "MindLeaf" && process.StartTime.ToUniversalTime() <= File.GetLastWriteTimeUtc(path);
+        }
+        catch (ArgumentException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+    void ShowRecovery()
+    {
+        foreach (var path in Recoverable())
+        {
+            string name;
+            try
+            {
+                if (new FileInfo(path).Length > 16000000) continue;
+                name = Board.Decode(File.ReadAllText(path)).First.Text;
+            }
+            catch { continue; }
+            var row = Row(8);
+            var banner = new Border { Child = row, Background = panel, BorderBrush = edge, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 5, 6, 5), Margin = new Thickness(10),
+                HorizontalAlignment = A.Center, VerticalAlignment = V.Top };
+            var label = Label($"发现未保存草稿 · {File.GetLastWriteTime(path):MM-dd HH:mm}  {name}", 13);
+            label.MaxWidth = 270; label.TextTrimming = TextTrimming.CharacterEllipsis;
+            row.Children.Add(label);
+            row.Children.Add(Btn("", "恢复草稿副本", () => { view.Children.Remove(banner); _ = Load(false, path, true); }, "恢复", true));
+            row.Children.Add(Btn("", "稍后从文件菜单恢复", () => view.Children.Remove(banner), "稍后"));
+            view.Children.Add(banner);
+            break;
+        }
+    }
     string[] Recoverable()
     {
-        try { return Directory.GetFiles(home, "draft-*.leaf").Where(f => f != draft).OrderByDescending(File.GetLastWriteTimeUtc).ToArray(); } catch { return []; }
+        try { return Directory.GetFiles(home, "draft-*.leaf").Where(f => f != draft && !ActiveDraft(f)).OrderByDescending(File.GetLastWriteTimeUtc).ToArray(); } catch { return []; }
     }
     void FilesMenu(MenuFlyout popup)
     {
@@ -675,7 +834,7 @@ class Editor : Window
                 foreach (string path in paths)
                 {
                     string label = path;
-                    if (recover) try { label = File.GetLastWriteTime(path).ToString("MM-dd HH:mm") + "  " + string.Concat(Topic.Decode(File.ReadAllText(path)).Text.Take(28)); } catch { continue; }
+                    if (recover) try { label = File.GetLastWriteTime(path).ToString("MM-dd HH:mm") + "  " + string.Concat(Board.Decode(File.ReadAllText(path)).First.Text.Take(28)); } catch { continue; }
                     var i = new MenuFlyoutItem { Text = label }; i.Click += (_, _) => _ = Load(false, path, recover); group.Items.Add(i);
                 }
             }
@@ -683,6 +842,9 @@ class Editor : Window
         };
     }
     Topic? Hit(Point p) => all.LastOrDefault(n => n.Visible && Math.Abs((p.X - OX) / zoom - n.X) <= n.W / 2 + 5 && Math.Abs((p.Y - OY) / zoom - n.Y) <= n.H / 2 + 6);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetDoubleClickTime();
+    readonly NodeClicks clicks = new();
     bool dragging, moved;
     Topic? source;
     Point start;
@@ -705,7 +867,9 @@ class Editor : Window
     }
     void OpenFind() { Commit(); finding = true; findBar.Visibility = Visibility.Visible; search.Focus(FocusState.Programmatic); search.SelectAll(); Find(0); }
     void CloseFind() { finding = false; findBar.Visibility = Visibility.Collapsed; paper.Focus(FocusState.Programmatic); Draw(); }
-    bool Matches(Topic n) => finding && search.Text.Trim().Length > 0 && n.Text.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase);
+    bool Matches(Topic n) => finding && search.Text.Trim().Length > 0 &&
+        (n.Text.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase) ||
+         n.Note?.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)==true);
     void Find(int d)
     {
         if (!finding) return;
@@ -716,7 +880,6 @@ class Editor : Window
         for (var p = sel.Parent; p != null; p = p.Parent) if (p.Fold) { p.Fold = false; DraftSoon(); }
         Center(sel, false); Draw();
     }
-    (double X, double Y, double Z)? priorView;
     void Center(Topic n, bool subtree)
     {
         Layout(); var nodes = all.Where(t => t.Visible && (t == n || subtree && t.Under(n))).ToList();
@@ -730,8 +893,7 @@ class Editor : Window
         Commit(); group.Clear();
         if (focus == null)
         {
-            var branch = sel == root ? root.Items.FirstOrDefault() : sel; if (branch == null) return;
-            if (root.Fold) { Before(); root.Fold = false; }
+            var branch = sel;
             priorView = (dx, dy, zoom); focus = sel = branch; Center(sel, true);
         }
         else { focus = null; if (priorView is { } v) (dx, dy, zoom) = v; priorView = null; }
@@ -788,7 +950,7 @@ class Editor : Window
             Before(); target.Fold = false; group.Clear();
             foreach (var n in items)
             {
-                if (target == root) { n.Side = target.Items.Count % 2 == 0 ? 1 : -1; n.Color = target.Items.Count % 6; }
+                if (target.IsRoot) { n.Side = target.Items.Count % 2 == 0 ? 1 : -1; n.Color = target.Items.Count % 6; }
                 target.Items.Add(n); group.Add(n);
             }
             sel = items[0]; Draw(true);
@@ -798,17 +960,19 @@ class Editor : Window
     }
     void Remove()
     {
-        Commit(); var nodes = Selected().Where(n => n != root).ToList(); if (nodes.Count == 0) return;
+        Commit();
+        if (sel.IsRoot) { DeleteMap(sel); return; }
+        var nodes = Selected().Where(n => !n.IsRoot).ToList(); if (nodes.Count == 0) return;
         Before(); sel = nodes.First().Parent!; foreach (var n in nodes) n.Parent!.Items.Remove(n); group.Clear(); Draw(true);
     }
     void MoveGroup(Topic target, int where, int side)
     {
         var a = Selected(); Topic parent = where == 0 ? target : target.Parent ?? target;
-        if (a.Count == 0 || a.Contains(root) || a.Any(t => target.Under(t) || Levels(t) + parent.Depth > 100)) return;
+        if (a.Count == 0 || a.Any(t=>t.IsRoot) || a.Any(t => target.Under(t) || Levels(t) + parent.Depth > 100)) return;
         Before(); foreach (var t in a) t.Parent!.Items.Remove(t);
         var index = where == 0 ? parent.Items.Count : parent.Items.IndexOf(target) + (where > 0 ? 1 : 0);
         parent.Fold = false;
-        foreach (var t in a) { t.Side = where == 0 ? side : target.Dir; t.Color = parent == root ? t.Hue : -1; parent.Items.Insert(index++, t); }
+        foreach (var t in a) { t.Side = where == 0 ? side : target.Dir; t.Color = parent.IsRoot ? t.Hue : -1; parent.Items.Insert(index++, t); }
         sel = a[0]; Draw(true);
     }
     void Indent()
@@ -820,7 +984,7 @@ class Editor : Window
     void Toggle(Topic n)
     {
         if (group.Count == 0) group.Add(sel);
-        if (n != root) group.Remove(root); else group.Clear();
+        if (!n.IsRoot) group.RemoveWhere(t=>t.IsRoot); else group.Clear();
         if (!group.Add(n) && group.Count > 1) { group.Remove(n); sel = group.First(); } else sel = n;
         Draw();
     }
@@ -839,22 +1003,41 @@ class Editor : Window
         hovered = Hit(p);
         if (hovered == null || edit != null) { plus.Visibility = Visibility.Collapsed; return; }
         var n = hovered; int side = n.Dir == 0 ? 1 : n.Dir;
-        plus.Background = Brush(n == root ? Teal : Mix(colors[n.Hue], "0B1927", .28)); At(plus, OX + (n.X + side * n.W / 2) * zoom + side * 14 - 12, OY + n.Y * zoom - 12);
+        plus.Background = Brush(n.IsRoot ? Teal : Mix(colors[n.Hue], "0B1927", .28)); At(plus, OX + (n.X + side * n.W / 2) * zoom + side * 14 - 12, OY + n.Y * zoom - 12);
     }
     void Press(object sender, PointerRoutedEventArgs e)
     {
         var pt = e.GetCurrentPoint(paper); if (!pt.Properties.IsLeftButtonPressed || busy) return;
         if (edit != null) { if (e.OriginalSource is DependencyObject element) { for (var v = element; v != null; v = VisualTreeHelper.GetParent(v)) if (v == edit) return; } Commit(); }
         paper.Focus(FocusState.Programmatic); start = pt.Position; sx = dx; sy = dy; moved = false;
+        source = null;
+        if (Down(VirtualKey.Control) || OnPlus(start) || Badge(start) != null) clicks.Reset();
         if (OnPlus(start) && hovered is Topic add) { SelectOnly(add); Add(true); e.Handled = true; return; }
+        if (Hit(start) is Topic marked && Math.Abs((start.Y-OY)/zoom-marked.Y)<=10)
+        {
+            double local=(start.X-OX)/zoom-marked.X;
+            if (marked.Done.HasValue && Math.Abs(local+marked.W/2-14)<=10)
+            {
+                clicks.Reset(); SetTask(marked,!marked.Done.Value); e.Handled=true; return;
+            }
+            if (marked.Note!=null && Math.Abs(local-marked.W/2+14)<=10)
+            {
+                clicks.Reset(); SelectOnly(marked); Draw(); ShowDetails(true); e.Handled=true; return;
+            }
+        }
         if (Badge(start) is Topic folded) { SelectOnly(folded); Fold(); e.Handled = true; return; }
         source = Hit(start); boxing = source == null && (Down(VirtualKey.Shift) || Down(VirtualKey.Control));
         if (source != null)
         {
             if (Down(VirtualKey.Control)) { Toggle(source); return; }
-            if (!group.Contains(source)) group.Clear(); sel = source; Draw();
+            if (source != sel || !group.Contains(source) && group.Count > 0)
+            {
+                if (!group.Contains(source)) group.Clear();
+                sel = source; Draw();
+            }
         }
-        else if (!boxing) { group.Clear(); Draw(); }
+        else if (!boxing && group.Count>0) { group.Clear(); Draw(); }
+        if (boxing) clicks.Reset();
         dragging = paper.CapturePointer(e.Pointer);
     }
     void Move(object sender, PointerRoutedEventArgs e)
@@ -862,59 +1045,111 @@ class Editor : Window
         var p = e.GetCurrentPoint(paper).Position;
         if (!dragging) { Hover(p); return; }
         double x = p.X - start.X, y = p.Y - start.Y;
-        if (!moved && Math.Abs(x) + Math.Abs(y) < 6) return; moved = true; plus.Visibility = Visibility.Collapsed;
+        if (!moved && Math.Abs(x) + Math.Abs(y) < 6) return;
+        clicks.Reset(); moved = true; plus.Visibility = Visibility.Collapsed;
         if (boxing)
         {
             marquee.Width = Math.Abs(x); marquee.Height = Math.Abs(y); At(marquee, Math.Min(start.X, p.X), Math.Min(start.Y, p.Y)); return;
         }
-        if (source == null || source == root) { dx = sx + x; dy = sy + y; Transform(); }
+        if (source == null) { dx = sx + x; dy = sy + y; Transform(); }
+        else if (source.IsRoot) PreviewMove(source,x/zoom,y/zoom);
         else
         {
-            var nodes = Selected(); var t = all.Where(n => n.Visible && !nodes.Any(i => n.Under(i)) &&
+            var nodes = Selected(); var t = Hit(p) ?? all.Where(n => n.Visible &&
                 Math.Abs(OX + n.X * zoom - p.X) < n.W * zoom / 2 + 20 && Math.Abs(OY + n.Y * zoom - p.Y) < n.H * zoom / 2 + 16)
-                .OrderBy(n => Math.Abs(OY + n.Y * zoom - p.Y)).FirstOrDefault();
+                .MinBy(n => Math.Abs(OY + n.Y * zoom - p.Y));
             dropTarget = t; indicator.Visibility = Visibility.Collapsed;
-            string message = nodes.Count > 1 ? $"{nodes.Count} 个分支" : string.Concat(source.Text.Take(15));
+            detachOnDrop=t==null && p.X>=0 && p.Y>=0 && p.X<view.ActualWidth && p.Y<view.ActualHeight;
+            string message = detachOnDrop ? (nodes.Count > 1 ? $"拆为 {nodes.Count} 张导图" : "拆为独立导图") : "松开取消";
             if (t != null)
             {
                 double cy = OY + t.Y * zoom, cx = OX + t.X * zoom;
-                placement = t == root || Math.Abs(p.Y - cy) < t.H * zoom * .26 ? 0 : Math.Sign(p.Y - cy);
-                indicator.Width = t.W * zoom + 14; indicator.Height = placement == 0 ? t.H * zoom + 12 : 4;
-                At(indicator, cx - indicator.Width / 2, cy + placement * (t.H * zoom / 2 + 6) - indicator.Height / 2);
-                message += placement == 0 ? "  ·  作为子主题" : placement < 0 ? "  ·  插入上方" : "  ·  插入下方";
+                placement = t.IsRoot || Math.Abs(p.Y - cy) < t.H * zoom * .26 ? 0 : Math.Sign(p.Y - cy);
+                var parent = placement == 0 ? t : t.Parent!;
+                if (nodes.Any(t.Under)) { dropTarget = null; message = "无法移入自身或下级"; }
+                else if (nodes.Any(n => Levels(n) + parent.Depth > 100)) { dropTarget = null; message = "超出层级上限"; }
+                else
+                {
+                    indicator.Width = t.W * zoom + 14; indicator.Height = placement == 0 ? t.H * zoom + 12 : 4;
+                    At(indicator, cx - indicator.Width / 2, cy + placement * (t.H * zoom / 2 + 6) - indicator.Height / 2);
+                    var target = string.Concat(t.Text.EnumerateRunes().Take(12));
+                    message = placement == 0 ? $"移到「{target}」下级" : $"插入「{target}」{(placement < 0 ? "上方" : "下方")}";
+                    if (t.IsRoot) message += p.X < cx ? " · 左侧" : " · 右侧";
+                }
             }
-            dragGhost.Child = Label(message, 13, "FFFFFF", true); At(dragGhost, p.X + 14, p.Y + 14);
+            dragGhost.Visibility = Visibility.Visible;
+            dragGhost.Background = dropTarget == null && t != null ? Brush("B34542") : Brush(Teal);
+            if (dragGhost.Child is not TextBlock label || label.Text != message)
+            {
+                dragGhost.Child = Label(message, 13, "FFFFFF", true);
+                dragGhost.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            }
+            double w = dragGhost.DesiredSize.Width, h = dragGhost.DesiredSize.Height;
+            At(dragGhost, p.X + 14 + w <= view.ActualWidth ? p.X + 14 : Math.Max(0, p.X - w - 14),
+                p.Y + 14 + h <= view.ActualHeight ? p.Y + 14 : Math.Max(0, p.Y - h - 14));
         }
     }
-    void EndDrag() { dragging = false; marquee.Visibility = dragGhost.Visibility = indicator.Visibility = Visibility.Collapsed; dropTarget = null; }
+    void EndDrag()
+    {
+        if (movingLayer!=null)
+        {
+            movingLayer.RenderTransform=null; Canvas.SetZIndex(movingLayer,0); movingLayer=null;
+        }
+        dragging=false; detachOnDrop=false; dropTarget=null;
+        marquee.Visibility = dragGhost.Visibility = indicator.Visibility = Visibility.Collapsed;
+    }
     void Release(object sender, PointerRoutedEventArgs e)
     {
         if (!dragging) return; var p = e.GetCurrentPoint(paper).Position; var t = dropTarget; dragging = false;
+        bool split=detachOnDrop;
         paper.ReleasePointerCapture(e.Pointer); EndDrag();
-        if (!moved) return;
+        if (!moved)
+        {
+            if (boxing || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            if (clicks.Click(source == sel ? source : null, p.X, p.Y, Environment.TickCount64, GetDoubleClickTime()))
+            {
+                Edit(); e.Handled = true;
+            }
+            return;
+        }
         if (boxing)
         {
             group.Clear(); var rect = new Rect(start, p);
-            foreach (var n in all.Where(n => n.Visible && n != root && rect.Contains(new Point(OX + n.X * zoom, OY + n.Y * zoom)))) group.Add(n);
+            foreach (var n in all.Where(n => n.Visible && !n.IsRoot && rect.Contains(new Point(OX + n.X * zoom, OY + n.Y * zoom)))) group.Add(n);
             if (group.Count > 0) sel = group.First(); Draw();
         }
-        else if (source != null && source != root && t != null) MoveGroup(t, placement, p.X < OX ? -1 : 1);
+        else if (p.X<0 || p.Y<0 || p.X>view.ActualWidth || p.Y>view.ActualHeight) return;
+        else if (source?.IsRoot==true) FinishMove(source,(p.X-start.X)/zoom,(p.Y-start.Y)/zoom);
+        else if (source!=null && t!=null) MoveGroup(t,placement,p.X<OX+t.X*zoom ? -1 : 1);
+        else if (source!=null && split) SplitMaps(World(p));
     }
     void Context(object sender, RightTappedRoutedEventArgs e)
     {
-        if (edit != null || Hit(e.GetPosition(paper)) is not Topic n) return;
+        if (busy || edit!=null) return;
+        if (Hit(e.GetPosition(paper)) is not Topic n) { BoardMenu(e.GetPosition(paper)); e.Handled=true; return; }
         sel = n; Draw(); var f = new MenuFlyout();
         void AddItem(string s, Action a) { var i = new MenuFlyoutItem { Text = s }; i.Click += (_, _) => a(); f.Items.Add(i); }
         AddItem("编辑    F2", Edit); AddItem("添加子主题    Tab", () => Add(true));
+        AddItem("编辑备注", () => ShowDetails(true));
+        AddItem(n.Done == null ? "设为任务" : n.Done == true ? "重新打开任务" : "完成任务", () => SetTask(n,n.Done != true && n.Done.HasValue));
+        if (n.Done.HasValue) AddItem("取消任务标记", () => SetTask(n,null));
         if (n.Items.Count > 0) AddItem(n.Fold ? "展开分支" : "折叠分支", Fold);
-        if (n != root)
+        if (n.IsRoot)
+        {
+            AddItem(focus==null ? "聚焦此导图" : "退出聚焦",FocusBranch);
+            AddItem("复制为独立导图",()=>AddMap(Topic.Decode(n.Encode()),null));
+            MapMenu(f,n);
+            AddItem("删除导图    Backspace / Delete",Remove);
+        }
+        else
         {
             AddItem(focus == null ? "聚焦分支" : "退出聚焦", FocusBranch);
+            AddItem("拆为独立导图",()=>SplitMaps(null));
             var sub = new MenuFlyoutSubItem { Text = "分支颜色" }; f.Items.Add(sub);
             string[] names = { "湖蓝", "薄荷", "珊瑚", "丁香", "玫红", "橄榄" };
             for (int j = 0; j < 6; j++) { int k = j; var i = new MenuFlyoutItem { Text = names[j], Foreground = Ink(colors[j]) }; i.Click += (_, _) => { Before(); n.Color = k; Draw(); }; sub.Items.Add(i); }
-            if (n.Parent == root) AddItem("移到另一侧", () => { Before(); n.Side = -n.Dir; Draw(true); });
-            AddItem("删除分支    Delete", Remove);
+            if (n.Parent?.IsRoot == true) AddItem("移到另一侧", () => { Before(); n.Side = -n.Dir; Draw(true); });
+            AddItem("删除分支    Backspace / Delete", Remove);
         }
         f.ShowAt(paper, e.GetPosition(paper)); e.Handled = true;
     }
@@ -922,7 +1157,18 @@ class Editor : Window
     void Keys(object sender, KeyRoutedEventArgs e)
     {
         if (busy || composing) return;
+        if (dragging)
+        {
+            if (e.Key==VirtualKey.Escape) { EndDrag(); paper.ReleasePointerCaptures(); }
+            e.Handled=true; return;
+        }
         bool ctrl = Down(VirtualKey.Control), shift = Down(VirtualKey.Shift);
+        if (WorkspaceKey(e.Key,ctrl,shift)) { e.Handled = true; return; }
+        if (notes.FocusState != FocusState.Unfocused)
+        {
+            if (e.Key == VirtualKey.Escape) { e.Handled=true; paper.Focus(FocusState.Programmatic); }
+            return;
+        }
         if (outlineBox != null)
         {
             if (e.Key is VirtualKey.Enter or VirtualKey.Escape or VirtualKey.Tab)
@@ -980,7 +1226,7 @@ class Editor : Window
                 case VirtualKey.F: if (shift) FocusBranch(); else OpenFind(); break;
                 case VirtualKey.C: CopyBranches(); break;
                 case VirtualKey.V: _ = Paste(); break;
-                case VirtualKey.A: group.Clear(); foreach (var item in all.Where(t => t != root && t.Visible)) group.Add(item); if (group.Count > 0) sel = group.First(); Draw(); break;
+                case VirtualKey.A: group.Clear(); foreach (var item in all.Where(t => !t.IsRoot && t.Visible)) group.Add(item); if (group.Count > 0) sel = group.First(); Draw(); break;
                 default: e.Handled = false; break;
             }
             return;
@@ -989,7 +1235,11 @@ class Editor : Window
         {
             case VirtualKey.Tab: if (shift) Promote(); else Add(true); break;
             case VirtualKey.Enter: Add(false); break;
-            case VirtualKey.Delete: Remove(); break;
+            case VirtualKey.Back:
+            case VirtualKey.Delete:
+                // Holding a key must not delete the parent selected after removal.
+                if (!e.KeyStatus.WasKeyDown && !Down(VirtualKey.Menu)) Remove();
+                break;
             case VirtualKey.F2: Edit(); break;
             case VirtualKey.Space: Fold(); break;
             case VirtualKey.Escape: group.Clear(); if (finding) CloseFind(); else if (focus != null) FocusBranch(); else Draw(); break;
@@ -1006,20 +1256,21 @@ class Editor : Window
     }
     async Task<bool> Confirm()
     {
-        if (root.Encode() == saved) return true;
+        if (board.Encode() == saved) return true;
         busy = true;
-        var dlg = new ContentDialog { XamlRoot = shell.XamlRoot, Title = "保存当前导图？", Content = "未保存的修改将丢失。", PrimaryButtonText = "保存", SecondaryButtonText = "放弃修改", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary };
+        var dlg = new ContentDialog { XamlRoot = shell.XamlRoot, Title = "保存当前导图？", Content = $"「{current.Name}」有未保存的修改。", PrimaryButtonText = "保存", SecondaryButtonText = "放弃修改", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary };
         var result = await dlg.ShowAsync(); busy = false;
         return result == ContentDialogResult.Secondary || result == ContentDialogResult.Primary && await Save(false);
     }
     void Init(object picker) => WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
     async Task Load(bool blank, string? requested = null, bool recovery = false)
     {
-        Commit(); if (finding) CloseFind(); if (busy || !await Confirm()) return; busy = true;
+        if (busy) return;
+        FinishLine(false); Commit(); busy = true;
         try
         {
-            string? path = null; Topic next;
-            if (blank) next = new Topic("中心主题");
+            string? path = null; Board next;
+            if (blank) next = new Board(new Topic("中心主题"));
             else
             {
                 if (requested == null)
@@ -1027,10 +1278,13 @@ class Editor : Window
                     var pick = new FileOpenPicker(); Init(pick); pick.FileTypeFilter.Add(".leaf"); var f = await pick.PickSingleFileAsync(); if (f == null) return;
                     path = f.Path;
                 }
-                else path = requested; if (new FileInfo(path).Length > 16000000) throw new FormatException("文件过大");
-                next = Topic.Decode(File.ReadAllText(path));
+                else path = requested;
+                var existing = documents.FirstOrDefault(d => string.Equals(d.File,path,StringComparison.OrdinalIgnoreCase));
+                if (existing != null) { busy=false; SwitchTo(existing); return; }
+                if (new FileInfo(path).Length > 16000000) throw new FormatException("文件过大");
+                next = Board.Decode(File.ReadAllText(path));
             }
-            ClearDraft(); draft = NewDraft(); file = recovery ? null : path; if (file != null) Remember(file); sel = root = next; saved = recovery ? "" : root.Encode(); if (recovery) DraftSoon(); undo.Clear(); redo.Clear(); focus = null; Fit(); if (blank) Edit();
+            OpenDocument(next,recovery ? null : path,recovery); if (blank) Edit();
         }
         catch (Exception ex) { status.Text = "打开失败 · " + ex.Message; }
         finally { busy = false; }
@@ -1048,7 +1302,11 @@ class Editor : Window
                 pick.SuggestedFileName = string.Concat(root.Text.Take(55).Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
                 var f = await pick.PickSaveFileAsync(); if (f == null) return false; path = f.Path;
             }
-            string data = svg ? Svg() : root.Encode(); var temp = path + "." + Guid.NewGuid() + ".tmp";
+            if (documents.Any(d=> d != current && string.Equals(d.File,path,StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("该文件已在其他标签页打开");
+            string data = svg ? Svg() : board.Encode();
+            if (!svg && System.Text.Encoding.UTF8.GetByteCount(data) > 16000000) throw new IOException("文件超过 16 MB，请拆分导图");
+            var temp = path + "." + Guid.NewGuid() + ".tmp";
             File.WriteAllText(temp, data); File.Move(temp, path, true);
             if (!svg) { file = path; Remember(path); ClearDraft(); saved = data; Draw(); }
             status.Text = svg ? "已导出 SVG" : "已保存到 " + path; return true;
@@ -1062,16 +1320,16 @@ class Editor : Window
         void Line(FormattableString line) => s.AppendLine(FormattableString.Invariant(line));
         Line($"<svg xmlns='http://www.w3.org/2000/svg' viewBox='{b.X - 40} {b.Y - 40} {b.Width + 80} {b.Height + 80}' font-family='Microsoft YaHei UI, sans-serif' text-anchor='middle'>");
         Line($"<rect x='{b.X - 40}' y='{b.Y - 40}' width='{b.Width + 80}' height='{b.Height + 80}' fill='#{canvasColor}'/>");
-        foreach (var n in all.Where(n => n.Visible && n != root))
+        foreach (var n in all.Where(n => n.Visible && !n.IsRoot))
         {
             var (a, u, v, d) = Curve(n); Line($"<path fill='none' stroke='#{colors[n.Hue]}' stroke-width='3' d='M{a.X} {a.Y} C{u.X} {u.Y} {v.X} {v.Y} {d.X} {d.Y}'/>");
         }
         foreach (var n in all.Where(n => n.Visible))
         {
             if (n.Depth >= 2) Line($"<path stroke='#{colors[n.Hue]}' stroke-width='2' d='M{n.X - n.W / 2} {n.Y + n.H / 2 - 1}h{n.W}'/>");
-            else Line($"<rect x='{n.X - n.W / 2}' y='{n.Y - n.H / 2}' width='{n.W}' height='{n.H}' rx='14' fill='#{(n == root ? hub : n.Depth == 1 ? pale[n.Hue] : canvasColor)}'/>");
-            var lines = n.Text.EnumerateRunes().Select(r => r.ToString()).Chunk(n == root ? 10 : n.Depth == 1 ? 13 : 15).ToArray(); double size = Math.Min(n == root ? 21 : n.Depth == 1 ? 16 : 14, (n.H - 4) / lines.Length / 1.2);
-            for (int i = 0; i < lines.Length; i++) Line($"<text x='{n.X}' y='{n.Y + size * .34 + (i - (lines.Length - 1) * .5) * size * 1.2}' font-size='{size}' fill='#{(n == root ? "FFFFFF" : dark ? "EEF3FC" : Navy)}'>{System.Security.SecurityElement.Escape(string.Concat(lines[i]))}</text>");
+            else Line($"<rect x='{n.X - n.W / 2}' y='{n.Y - n.H / 2}' width='{n.W}' height='{n.H}' rx='14' fill='#{(n.IsRoot ? hub : n.Depth == 1 ? pale[n.Hue] : canvasColor)}'/>");
+            var lines = n.Text.EnumerateRunes().Select(r => r.ToString()).Chunk(n.IsRoot ? 10 : n.Depth == 1 ? 13 : 15).ToArray(); double size = Math.Min(n.IsRoot ? 21 : n.Depth == 1 ? 16 : 14, (n.H - 4) / lines.Length / 1.2);
+            for (int i = 0; i < lines.Length; i++) Line($"<text x='{n.X}' y='{n.Y + size * .34 + (i - (lines.Length - 1) * .5) * size * 1.2}' font-size='{size}' fill='#{(n.IsRoot ? "FFFFFF" : dark ? "EEF3FC" : Navy)}'>{System.Security.SecurityElement.Escape(string.Concat(lines[i]))}</text>");
         }
         return s.Append("</svg>").ToString();
     }
