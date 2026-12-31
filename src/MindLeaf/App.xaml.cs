@@ -312,12 +312,15 @@ partial class Editor : Window
     {
         layer.RenderTransform = new CompositeTransform { TranslateX = OX, TranslateY = OY, ScaleX = zoom, ScaleY = zoom };
         typing.RenderTransform = new CompositeTransform { TranslateX = OX, TranslateY = OY, ScaleX = zoom, ScaleY = zoom };
-        if (!dragging && !navigating && edit == null && !double.IsNaN(lastX) && motion)
+        bool animate = !dragging && !navigating && edit == null && !double.IsNaN(lastX) && motion;
+        if (animate)
         {
             var t = (CompositeTransform)layer.RenderTransform;
             Animate(t, "TranslateX", lastX, OX); Animate(t, "TranslateY", lastY, OY);
             Animate(t, "ScaleX", lastZoom, zoom); Animate(t, "ScaleY", lastZoom, zoom);
         }
+        if (plus.Visibility == Visibility.Visible && hovered is Topic node)
+            PositionPlus(node, animate);
         lastX = OX; lastY = OY; lastZoom = zoom;
         percent.Text = zoom < .01 ? "<1%" : $"{zoom:P0}".Replace(" ", "");
         UpdateViewport();
@@ -996,14 +999,35 @@ partial class Editor : Window
     int placement;
     bool boxing;
     static void At(UIElement el, double x, double y) { Canvas.SetLeft(el, x); Canvas.SetTop(el, y); el.Visibility = Visibility.Visible; }
-    bool OnPlus(Point p) => plus.Visibility == Visibility.Visible && Math.Abs(p.X - Canvas.GetLeft(plus) - 12) < 17 && Math.Abs(p.Y - Canvas.GetTop(plus) - 12) < 17;
+    bool OnPlus(Point p) => plus.Visibility == Visibility.Visible && plus.RenderTransform is TranslateTransform t
+        && Math.Abs(p.X - t.X - 12) < 17 && Math.Abs(p.Y - t.Y - 12) < 17;
+
+    // Keep the button in screen units, but move its anchor with the animated map.
+    void PositionPlus(Topic n, bool animate)
+    {
+        int side = n.Dir < 0 ? -1 : 1;
+        double edge = n.X + side * n.W / 2;
+        Point Anchor(double ox, double oy, double scale) =>
+            new(ox + edge * scale + side * 14 - 12, oy + n.Y * scale - 12);
+        var target = Anchor(OX, OY, zoom);
+        var t = new TranslateTransform { X = target.X, Y = target.Y };
+        plus.RenderTransform = t;
+        if (!animate) return;
+        var from = Anchor(lastX, lastY, lastZoom);
+        Animate(t, "X", from.X, target.X);
+        Animate(t, "Y", from.Y, target.Y);
+    }
+
     void Hover(Point p)
     {
         if (OnPlus(p) && hovered != null) return;
-        hovered = Hit(p);
-        if (hovered == null || edit != null) { plus.Visibility = Visibility.Collapsed; return; }
-        var n = hovered; int side = n.Dir == 0 ? 1 : n.Dir;
-        plus.Background = Brush(n.IsRoot ? Teal : Mix(colors[n.Hue], "0B1927", .28)); At(plus, OX + (n.X + side * n.W / 2) * zoom + side * 14 - 12, OY + n.Y * zoom - 12);
+        var n = edit == null ? Hit(p) : null;
+        if (n == hovered && plus.Visibility == Visibility.Visible) return;
+        hovered = n;
+        if (n == null) { plus.Visibility = Visibility.Collapsed; return; }
+        plus.Background = Brush(n.IsRoot ? Teal : Mix(colors[n.Hue], "0B1927", .28));
+        PositionPlus(n, false);
+        plus.Visibility = Visibility.Visible;
     }
     void Press(object sender, PointerRoutedEventArgs e)
     {
